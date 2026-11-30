@@ -1,0 +1,24 @@
+{
+  "name": "brukwerk-site",
+  "private": true,
+  "description": "Сайт клиента на NK Platform: дизайн — здесь, данные, языки и SEO — @nk/nuxt",
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev --host 0.0.0.0 --port 3000",
+    "build": "nuxt typecheck && nuxt build",
+    "typecheck": "nuxt typecheck",
+    "generate": "nuxt typecheck && nuxt generate",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare"
+  },
+  "dependencies": {
+    "@nk/nuxt": "git+https://github.com/nk-packages/nk-nuxt.git#semver:^0.2",
+    "nuxt": "^4.5.2",
+    "vue": "^3.5.43",
+    "vue-router": "^5.3.1"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "vue-tsc": "^3.3.11"
+  }
+}

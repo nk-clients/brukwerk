@@ -1,0 +1,71 @@
+# API и админка клиента: app (http://localhost:8000, админка — /admin), очередь (письма), планировщик, MySQL,
+# Mailpit (письма в разработке: http://localhost:8025).
+# Первый запуск: cp .env.example .env && docker compose up -d && docker compose exec app composer setup
+#
+# Пакеты nk/* — из приватных репозиториев nk-* на GitHub (токен — в auth.json, см. README).
+name: brukwerk
+
+
+services:
+  app:
+    build: &build
+      context: .
+      dockerfile: docker/Dockerfile
+      target: dev
+    ports:
+      - "${APP_PORT:-8000}:80"
+    volumes:
+      - ./:/app
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # Фоновые задачи: письма и всё, что модули ставят в очередь.
+  # При первом запуске пакетов ещё нет (их ставит composer setup) — ждёт vendor, а не падает
+  queue:
+    build: *build
+    command: sh -c 'until [ -f vendor/autoload.php ]; do sleep 3; done; exec php artisan queue:work --tries=2 --timeout=120 --sleep=2'
+    restart: unless-stopped
+    volumes:
+      - ./:/app
+    healthcheck:
+      disable: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # Планировщик: чистка брошенных загрузок и другие задачи по расписанию
+  scheduler:
+    build: *build
+    command: sh -c 'until [ -f vendor/autoload.php ]; do sleep 3; done; exec php artisan schedule:work'
+    restart: unless-stopped
+    volumes:
+      - ./:/app
+    healthcheck:
+      disable: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # Письма в разработке: все уходят сюда, смотреть — http://localhost:8025. На сервере — настоящий SMTP в MAIL_*
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "${MAILPIT_PORT:-8025}:8025"
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: brukwerk
+      MYSQL_USER: brukwerk
+      MYSQL_PASSWORD: secret
+      MYSQL_ROOT_PASSWORD: secret
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-psecret"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  mysql:

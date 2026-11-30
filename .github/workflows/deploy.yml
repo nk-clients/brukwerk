@@ -1,0 +1,118 @@
+# Выкатка на сервер: push в main → образы API и сайта в GHCR → deploy/ на сервер → deploy.sh (миграции, перезапуск).
+# Вручную: Actions → Deploy → Run workflow. Откат — на сервере: bash deploy.sh sha-<коммит>.
+#
+# Секреты репозитория (Settings → Secrets and variables → Actions):
+#   NK_PACKAGES_TOKEN   — токен GitHub с чтением репозиториев nk-* (пакеты nk/* и @nk/nuxt)
+#   DEPLOY_HOST         — IP сервера
+#   DEPLOY_SSH_KEY      — закрытый ключ, которым Actions входит на сервер как deploy
+#   DEPLOY_KNOWN_HOSTS  — отпечаток сервера (ssh-keyscan <IP>): без него Actions не отличит сервер от подмены
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Две выкатки одновременно не идут: следующая ждёт, пока закончится текущая
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  DEPLOY_PATH: /srv/${{ github.event.repository.name }}
+
+jobs:
+  ready:
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - id: check
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          TOKEN: ${{ secrets.NK_PACKAGES_TOKEN }}
+        run: |
+          if [[ -n "$HOST" && -n "$TOKEN" ]]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Сервер не подключён: запустите deploy/init.sh и добавьте секреты репозитория"
+          fi
+
+  build:
+    needs: ready
+    if: needs.ready.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: api
+            context: api
+            file: api/docker/Dockerfile
+            target: prod
+          - image: site
+            context: site
+            file: site/Dockerfile
+            target: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Токен к пакетам nk-* для composer
+        run: |
+          printf '{"github-oauth":{"github.com":"%s"}}' "${{ secrets.NK_PACKAGES_TOKEN }}" > "$RUNNER_TEMP/auth.json"
+
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          secret-files: composer_auth=${{ runner.temp }}/auth.json
+          secrets: github_token=${{ secrets.NK_PACKAGES_TOKEN }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+      # Хранилище не растёт: остаются 10 последних версий образа — для отката хватает
+      - uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ github.event.repository.name }}-${{ matrix.image }}
+          package-type: container
+          min-versions-to-keep: 10
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ключ к серверу
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519
+
+      - name: Файлы сервера
+        run: scp deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh deploy/backup.sh deploy/.env.example "deploy@${{ secrets.DEPLOY_HOST }}:$DEPLOY_PATH/"
+
+      - name: Выкатить
+        run: ssh "deploy@${{ secrets.DEPLOY_HOST }}" "bash $DEPLOY_PATH/deploy.sh sha-${{ github.sha }}"

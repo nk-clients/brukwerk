@@ -1,0 +1,5 @@
+# Скрипты установки пакетов: новый pnpm без явного решения останавливает install (ERR_PNPM_IGNORED_BUILDS).
+# esbuild и vue-demi работают и без них — как в монорепо платформы
+allowBuilds:
+  esbuild: false
+  vue-demi: false

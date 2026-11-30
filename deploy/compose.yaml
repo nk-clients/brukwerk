@@ -1,0 +1,91 @@
+# Сервер: сайт, API с админкой (на том же домене, /admin), очередь, планировщик, MySQL и Caddy (HTTPS). Лежит в /srv/<проект> рядом с .env и Caddyfile.
+# Образы собирает GitHub Actions; сервер только скачивает их и запускает (deploy.sh, версия — IMAGE_TAG в .env).
+# Наружу открыт только Caddy (80 и 443); база, API и сайт — во внутренней сети Docker.
+name: ${PROJECT}
+
+x-api: &api
+  image: ghcr.io/${IMAGE_PREFIX}-api:${IMAGE_TAG:-latest}
+  env_file: .env
+  restart: unless-stopped
+  volumes:
+    - storage:/app/storage/app
+  depends_on:
+    mysql:
+      condition: service_healthy
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    depends_on:
+      - app
+      - site
+
+  app:
+    <<: *api
+    mem_limit: 512m
+
+  # Письма и всё, что модули ставят в очередь. --max-time: раз в час перезапуск — утечки памяти не копятся
+  queue:
+    <<: *api
+    command: php artisan queue:work --tries=2 --timeout=120 --sleep=3 --max-time=3600
+    healthcheck:
+      disable: true
+    mem_limit: 256m
+
+  # Задачи по расписанию (вместо cron)
+  scheduler:
+    <<: *api
+    command: php artisan schedule:work
+    healthcheck:
+      disable: true
+    mem_limit: 192m
+
+  site:
+    image: ghcr.io/${IMAGE_PREFIX}-site:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      NUXT_API_URL: http://app:8080
+      NUXT_PUBLIC_SITE_URL: https://${SITE_DOMAIN}
+    mem_limit: 256m
+    depends_on:
+      - app
+
+  # Настройки под маленький сервер: буфер 128 МБ и без performance_schema — около 300 МБ памяти вместо 500+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --max-connections=50
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE}
+      MYSQL_USER: ${DB_USERNAME}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      retries: 30
+    mem_limit: 512m
+
+# Данные живут здесь, а не в образах: обновление их не трогает
+volumes:
+  mysql:
+  storage:
+  caddy_data:
+  caddy_config:

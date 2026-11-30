@@ -1,0 +1,24 @@
+# HTTPS-сертификаты Let's Encrypt Caddy получает и продлевает сам; домен — SITE_DOMAIN из .env
+# Сайт и админка на одном домене: Laravel отвечает на /admin, /api, /sanctum, /storage (загруженные фото)
+# и /vendor (файлы админки), остальное — Nuxt. Сменили NK_ADMIN_PATH — поменять /admin и здесь.
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	@laravel path /admin /admin/* /api/* /sanctum/* /storage/* /vendor/*
+	handle @laravel {
+		# 205 МБ — как post_max_size в образе API (видео файлом до 200 МБ, фото до 20 МБ)
+		request_body {
+			max_size 205MB
+		}
+		reverse_proxy app:8080
+	}
+
+	handle {
+		reverse_proxy site:3000
+	}
+}
+
+www.{$SITE_DOMAIN} {
+	redir https://{$SITE_DOMAIN}{uri} permanent
+}
